@@ -3,7 +3,9 @@
 Shared by the terminal app (main.py) and the web GUI (app.py).
 """
 import os
+import re
 import sys
+import math
 import time
 import hashlib
 import subprocess
@@ -33,11 +35,9 @@ except Exception:
 
 import chromadb
 from chromadb.config import Settings
-from llama_index.core import VectorStoreIndex
 from llama_index.core.llms import ChatMessage
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.llms.ollama import Ollama
-from llama_index.vector_stores.chroma import ChromaVectorStore
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -131,19 +131,81 @@ def chunk_text(text, chunk_size=CHUNK_WORDS, overlap=CHUNK_OVERLAP):
     return chunks
 
 
-def load_txt(path):
-    """Each non-empty line is a note; long lines are split into chunks."""
+_LIST_ITEM = re.compile(r"^([-*+•]|\d+[.)])\s+")
+_SENTENCE_END = ('.', '!', '?', ':', ';', '"', "'", ')', ']')
+
+
+def _heading(line):
+    """Returns (level, title) for a heading line, else None.
+
+    Markdown headings ('# Title') get their level; a short line ending in a colon
+    ('Project Architecture:') is a label for the lines below it.
+    """
+    m = re.match(r"^(#{1,6})\s+(.+)$", line)
+    if m:
+        return len(m.group(1)), m.group(2).strip()
+    if line.endswith(":") and len(line.split()) <= 6 and not _LIST_ITEM.match(line):
+        return 7, line[:-1].strip()
+    return None
+
+
+def split_notes(text):
+    """Splits a plain-text notes file into chunks.
+
+    Headings are never chunks on their own; instead the nearest heading is
+    prefixed to every chunk under it, so each chunk carries its context. List items
+    stay one chunk each, and hard-wrapped prose lines are joined into paragraphs.
+    """
     chunks = []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            if len(line.split()) > CHUNK_WORDS:
-                chunks.extend(chunk_text(line))
-            else:
-                chunks.append(line)
+    headings = {}  # level -> title
+    para = []
+
+    def prefix():
+        # Only the nearest heading: a long heading path repeated in every chunk (e.g. a
+        # document title) makes all chunks look alike to the embedding model.
+        return headings[max(headings)] if headings else ""
+
+    def emit(body):
+        p = prefix()
+        budget = CHUNK_WORDS - len(p.split())
+        pieces = [body] if len(body.split()) <= budget else chunk_text(body, budget, min(CHUNK_OVERLAP, budget // 4))
+        for piece in pieces:
+            chunks.append(f"{p}: {piece}" if p else piece)
+
+    def flush():
+        if para:
+            emit(" ".join(para))
+            para.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            flush()
+            continue
+        head = _heading(line)
+        if head:
+            flush()
+            level, title = head
+            for k in [k for k in headings if k >= level]:
+                del headings[k]
+            headings[level] = title
+        elif _LIST_ITEM.match(line):
+            flush()
+            emit(line)
+        else:
+            para.append(line)
+            if line.endswith(_SENTENCE_END):
+                flush()
+    flush()
+
+    if not chunks and headings:  # a file with nothing but headings
+        chunks.append(prefix())
     return chunks
+
+
+def load_txt(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return split_notes(f.read())
 
 
 def load_pdf(path):
@@ -223,19 +285,21 @@ class MindVault:
         os.makedirs(EMBEDDINGS_DIR, exist_ok=True)
         client = chromadb.PersistentClient(path=EMBEDDINGS_DIR, settings=Settings(anonymized_telemetry=False))
         self.collection = client.get_or_create_collection(name=COLLECTION_NAME)
-        vector_store = ChromaVectorStore(chroma_collection=self.collection)
-        index = VectorStoreIndex.from_vector_store(vector_store, embed_model=self.embed_model)
-        self.retriever = index.as_retriever(similarity_top_k=TOP_K)
+        self.unreadable = []  # files with no extractable text, from the last sync()
 
     # --- models ---
     def llm(self, model=None):
         name = model or self.model
+        if not name:
+            raise MindVaultError("No Ollama models installed. Run: ollama pull llama3.1")
         if name not in self._llms:
             self._llms[name] = Ollama(model=name, base_url=OLLAMA_URL, request_timeout=120.0, context_window=4096)
         return self._llms[name]
 
     def refresh_models(self):
         self.models = list_ollama_models()
+        if self.model not in self.models:
+            self.model = pick_default_model(self.models) if self.models else None
         return self.models
 
     # --- indexing ---
@@ -260,6 +324,7 @@ class MindVault:
                     embeddings=embeddings[start:end],
                     metadatas=[{"source": docs[cid][1]} for cid in new_ids[start:end]],
                 )
+        self.unreadable = unreadable
         return SyncStats(added=len(new_ids), removed=len(stale), total=self.collection.count(),
                          unreadable=unreadable)
 
@@ -271,6 +336,20 @@ class MindVault:
         return counts
 
     # --- answering ---
+    def _search(self, text):
+        """Nearest chunks to `text` as (id, Source), best first."""
+        res = self.collection.query(
+            query_embeddings=[self.embed_model.get_query_embedding(text)],
+            n_results=min(TOP_K, self.collection.count()),
+            include=["documents", "metadatas", "distances"],
+        )
+        hits = []
+        for cid, doc, meta, dist in zip(res["ids"][0], res["documents"][0],
+                                        res["metadatas"][0], res["distances"][0]):
+            # Same scale as before: exp(-squared L2), 1.0 for an exact match.
+            hits.append((cid, Source(file=(meta or {}).get("source", "?"), text=doc or "", score=math.exp(-dist))))
+        return hits
+
     def retrieve(self, query, history=()):
         """Search the notes. With chat history, the previous question is also used so
         follow-ups like "what does it use?" still find the right notes."""
@@ -284,13 +363,10 @@ class MindVault:
         # only fills remaining slots, so it can add context but never displace them.
         results, seen = [], set()
         for text in searches:
-            for n in sorted(self.retriever.retrieve(text), key=lambda n: n.score or 0.0, reverse=True):
-                score = n.score or 0.0
-                key = n.node.node_id
-                if score >= SIMILARITY_CUTOFF and key not in seen and len(results) < TOP_K:
-                    seen.add(key)
-                    results.append(Source(file=n.node.metadata.get("source", "?"),
-                                          text=n.node.get_content(), score=score))
+            for cid, src in self._search(text):
+                if src.score >= SIMILARITY_CUTOFF and cid not in seen and len(results) < TOP_K:
+                    seen.add(cid)
+                    results.append(src)
         return results
 
     def stream_answer(self, query, sources, history=(), model=None):

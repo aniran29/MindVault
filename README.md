@@ -10,7 +10,7 @@ MindVault lets you index your personal notes (`.txt`) and PDF documents (`.pdf`)
 
 - **Embedding Model**: `sentence-transformers/all-MiniLM-L6-v2` (uses CUDA when available, otherwise CPU).
 - **Vector Database**: `ChromaDB` (stored locally in `./embeddings`).
-- **RAG & Indexing**: `LlamaIndex` (`VectorStoreIndex` with `ChromaVectorStore`).
+- **RAG**: ChromaDB similarity search over the embedded chunks; `LlamaIndex` wrappers for the embedding model and Ollama.
 - **Local LLM Engine**: `Ollama` running `llama3.1` locally with NVIDIA RTX GPU acceleration.
 - **Document Extractors**: `PyMuPDF` (`fitz`) for PDF text chunking, native UTF-8 reader for text files.
 

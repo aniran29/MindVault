@@ -40,10 +40,7 @@ def reindex(label):
         parts.append(f"added {stats.added}")
     if stats.removed:
         parts.append(f"removed {stats.removed}")
-    msg = f"Index updated: {', '.join(parts)} chunk(s)." if parts else "Index is already up to date."
-    if stats.unreadable:
-        msg += " No text found in: " + ", ".join(stats.unreadable)
-    ss.flash = msg
+    ss.flash = f"Index updated: {', '.join(parts)} chunk(s)." if parts else "Index is already up to date."
 
 
 # === Sidebar ===
@@ -51,7 +48,12 @@ with st.sidebar:
     st.header("MindVault")
 
     models = vault.models
-    ss.model = st.selectbox("Model", models, index=models.index(ss.model) if ss.model in models else 0)
+    if models:
+        ss.model = st.selectbox("Model", models,
+                                index=models.index(ss.model) if ss.model in models else models.index(vault.model))
+    else:
+        ss.model = None
+        st.warning("No models installed in Ollama. Run `ollama pull llama3.1`, then press Refresh models.")
     if st.button("Refresh models", width="stretch", help="Pick up models pulled or removed in Ollama"):
         try:
             vault.refresh_models()
@@ -66,7 +68,13 @@ with st.sidebar:
         accept_multiple_files=True,
         key=f"uploader_{ss.upload_key}",
     )
-    if uploads and st.button("Add to MindVault", type="primary", width="stretch"):
+    clashes = [os.path.basename(up.name) for up in uploads or []
+               if os.path.exists(os.path.join(DATA_DIR, os.path.basename(up.name)))]
+    replace_ok = True
+    if clashes:
+        st.warning("Already in your data folder: " + ", ".join(clashes))
+        replace_ok = st.checkbox("Replace the existing file(s)")
+    if uploads and st.button("Add to MindVault", type="primary", width="stretch", disabled=not replace_ok):
         os.makedirs(DATA_DIR, exist_ok=True)
         for up in uploads:
             name = os.path.basename(up.name)
@@ -84,6 +92,9 @@ with st.sidebar:
             st.markdown(f"- `{fname}`: {counts[fname]} chunk(s)")
     else:
         st.caption("Nothing indexed yet. Add files above or drop them into the data folder.")
+    if vault.unreadable:
+        st.warning("No text could be read from: " + ", ".join(vault.unreadable)
+                   + ". Scanned PDFs need OCR first; empty or damaged files are skipped.")
 
     col1, col2 = st.columns(2)
     if col1.button("Re-index", width="stretch",
@@ -121,7 +132,8 @@ for turn in ss.history:
         if turn.role == "assistant":
             render_sources(turn.sources)
 
-query = st.chat_input("Ask about your notes, or anything else...")
+query = st.chat_input("Ask about your notes, or anything else..." if ss.model else "Install an Ollama model to chat",
+                      disabled=not ss.model)
 if query:
     with st.chat_message("user"):
         st.markdown(query)
