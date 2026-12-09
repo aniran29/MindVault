@@ -148,7 +148,7 @@ def load_txt(path):
 
 def load_pdf(path):
     with fitz.open(path) as doc:
-        text = "".join(page.get_text() for page in doc)
+        text = "\n".join(page.get_text() for page in doc)
     return chunk_text(text)
 
 
@@ -158,8 +158,12 @@ def list_data_files(folder=DATA_DIR):
             if os.path.isfile(os.path.join(folder, f)) and os.path.splitext(f)[1].lower() in SUPPORTED_EXTS]
 
 
-def load_documents(folder=DATA_DIR, log=print):
-    """Returns {chunk_id: (text, source_filename)}."""
+def load_documents(folder=DATA_DIR, log=print, unreadable=None):
+    """Returns {chunk_id: (text, source_filename)}.
+
+    Files that fail to load or contain no extractable text (e.g. scanned PDFs)
+    are appended to `unreadable` when given.
+    """
     docs = {}
     for fname in list_data_files(folder):
         path = os.path.join(folder, fname)
@@ -167,6 +171,13 @@ def load_documents(folder=DATA_DIR, log=print):
             chunks = load_txt(path) if fname.lower().endswith(".txt") else load_pdf(path)
         except Exception as e:
             log(f"Warning: Could not process {fname}: {e}")
+            if unreadable is not None:
+                unreadable.append(fname)
+            continue
+        if not chunks:
+            log(f"Warning: No text found in {fname} (scanned or empty file?)")
+            if unreadable is not None:
+                unreadable.append(fname)
             continue
         for chunk in chunks:
             # Content-addressed IDs: unchanged chunks are never re-embedded,
@@ -181,6 +192,7 @@ class SyncStats:
     added: int = 0
     removed: int = 0
     total: int = 0
+    unreadable: list = field(default_factory=list)
 
 
 @dataclass
@@ -228,7 +240,8 @@ class MindVault:
 
     # --- indexing ---
     def sync(self):
-        docs = load_documents(log=self.log)
+        unreadable = []
+        docs = load_documents(log=self.log, unreadable=unreadable)
         existing = set(self.collection.get(include=[])["ids"])
         stale = [cid for cid in existing if cid not in docs]
         new_ids = [cid for cid in docs if cid not in existing]
@@ -247,7 +260,8 @@ class MindVault:
                     embeddings=embeddings[start:end],
                     metadatas=[{"source": docs[cid][1]} for cid in new_ids[start:end]],
                 )
-        return SyncStats(added=len(new_ids), removed=len(stale), total=self.collection.count())
+        return SyncStats(added=len(new_ids), removed=len(stale), total=self.collection.count(),
+                         unreadable=unreadable)
 
     def chunk_counts(self):
         counts = {}
@@ -257,12 +271,27 @@ class MindVault:
         return counts
 
     # --- answering ---
-    def retrieve(self, query):
+    def retrieve(self, query, history=()):
+        """Search the notes. With chat history, the previous question is also used so
+        follow-ups like "what does it use?" still find the right notes."""
         if self.collection.count() == 0:
             return []
-        nodes = self.retriever.retrieve(query)
-        return [Source(file=n.node.metadata.get("source", "?"), text=n.node.get_content(), score=n.score or 0.0)
-                for n in nodes if (n.score or 0.0) >= SIMILARITY_CUTOFF]
+        searches = [query]
+        last_user = next((t.content for t in reversed(list(history)) if t.role == "user"), None)
+        if last_user:
+            searches.append(f"{last_user} {query}")
+        # Hits for the question as typed come first; the history-augmented search
+        # only fills remaining slots, so it can add context but never displace them.
+        results, seen = [], set()
+        for text in searches:
+            for n in sorted(self.retriever.retrieve(text), key=lambda n: n.score or 0.0, reverse=True):
+                score = n.score or 0.0
+                key = n.node.node_id
+                if score >= SIMILARITY_CUTOFF and key not in seen and len(results) < TOP_K:
+                    seen.add(key)
+                    results.append(Source(file=n.node.metadata.get("source", "?"),
+                                          text=n.node.get_content(), score=score))
+        return results
 
     def stream_answer(self, query, sources, history=(), model=None):
         """Yields answer text pieces. `history` is a sequence of earlier Turns."""

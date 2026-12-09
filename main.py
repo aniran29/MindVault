@@ -69,7 +69,7 @@ def main():
         sources = []
         try:
             with Spinner():
-                sources = vault.retrieve(query)
+                sources = vault.retrieve(query, history)
         except Exception as e:
             print(f"Retrieval error: {e}")
 

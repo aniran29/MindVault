@@ -40,7 +40,10 @@ def reindex(label):
         parts.append(f"added {stats.added}")
     if stats.removed:
         parts.append(f"removed {stats.removed}")
-    ss.flash = (f"Index updated: {', '.join(parts)} chunk(s)." if parts else "Index is already up to date.")
+    msg = f"Index updated: {', '.join(parts)} chunk(s)." if parts else "Index is already up to date."
+    if stats.unreadable:
+        msg += " No text found in: " + ", ".join(stats.unreadable)
+    ss.flash = msg
 
 
 # === Sidebar ===
@@ -49,6 +52,12 @@ with st.sidebar:
 
     models = vault.models
     ss.model = st.selectbox("Model", models, index=models.index(ss.model) if ss.model in models else 0)
+    if st.button("Refresh models", width="stretch", help="Pick up models pulled or removed in Ollama"):
+        try:
+            vault.refresh_models()
+        except Exception as e:
+            ss.flash = f"Could not refresh models: {e}"
+        st.rerun()
 
     st.subheader("Add documents")
     uploads = st.file_uploader(
@@ -120,7 +129,7 @@ if query:
     with st.chat_message("assistant"):
         try:
             with st.spinner("Searching your notes..."):
-                sources = vault.retrieve(query)
+                sources = vault.retrieve(query, ss.history)
         except Exception as e:
             st.error(f"Retrieval error: {e}")
             sources = []
