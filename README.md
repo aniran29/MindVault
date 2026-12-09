@@ -1,6 +1,10 @@
 # MindVault
 
+[![tests](https://github.com/aniran29/MindVault/actions/workflows/tests.yml/badge.svg)](https://github.com/aniran29/MindVault/actions/workflows/tests.yml)
+
 An offline, private **Second Brain** and local **Retrieval-Augmented Generation (RAG)** assistant powered by Llama 3.1, ChromaDB, HuggingFace embeddings, and Ollama.
+
+![MindVault answering a question from local notes, with the matched sources expanded](docs/screenshot.jpg)
 
 ---
 
@@ -29,7 +33,10 @@ MindVault-main/
 ├── main.py                # Terminal app
 ├── run_gui.bat            # One-click launcher for the GUI
 ├── run_brain.bat          # One-click launcher for the terminal app
+├── tests/                 # pytest suite (no Ollama or model download needed)
+├── docs/                  # README assets
 ├── requirements.txt       # Python package dependencies
+├── requirements-dev.txt   # + test dependencies
 └── README.md              # Project documentation
 ```
 
@@ -76,3 +83,34 @@ py -3.12 main.py
    - For specific questions about your notes, MindVault retrieves the relevant sections from ChromaDB and synthesizes an answer using Llama 3.1.
    - For general questions or queries without matching notes, MindVault falls back to the local LLM's knowledge base with real-time streaming output.
 4. **Exit**: Type `exit` or `quit` to exit the CLI loop.
+
+---
+
+## Design Notes
+
+- **Incremental indexing**: each chunk's ID is a hash of its file name and text, so a restart or
+  **Re-index** embeds only new or edited text and deletes chunks whose text is gone.
+- **Chunk size**: `all-MiniLM-L6-v2` reads at most 256 word pieces and silently drops the rest, so
+  chunks are capped at 180 words (30-word overlap for long text).
+- **Notes splitting**: each list item is its own chunk and wrapped prose lines are rejoined.
+  Headings are not chunks themselves; the nearest heading is prefixed to the chunks below it.
+  Repeating the full heading path was tested and rejected: a document title on every chunk made
+  them all look alike to the embedding model.
+- **Relevance cutoff**: chunks scoring below 0.2 (`exp(-squared L2 distance)`) are ignored; with
+  none left, the question goes to the LLM as a general-knowledge question.
+- **Follow-ups**: questions are also searched together with the previous question, but those
+  results only fill free slots and never displace direct matches.
+
+---
+
+## Testing
+
+```cmd
+py -3.12 -m pip install -r requirements-dev.txt
+py -3.12 -m pytest
+```
+
+The suite covers chunking, incremental indexing (including PDFs and unreadable files),
+retrieval and follow-ups, model selection, and the Streamlit GUI (via Streamlit's `AppTest`).
+It uses a small fake embedding model and never contacts Ollama, so it runs in seconds.
+GitHub Actions runs it on Ubuntu and Windows for every push and pull request.

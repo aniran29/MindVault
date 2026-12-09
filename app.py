@@ -4,7 +4,7 @@ import re
 
 import streamlit as st
 
-from brain import MindVault, MindVaultError, Turn, DATA_DIR, SUPPORTED_EXTS
+from brain import MindVault, MindVaultError, Turn, SUPPORTED_EXTS
 
 st.set_page_config(page_title="MindVault", page_icon=":material/psychology:")
 
@@ -69,17 +69,17 @@ with st.sidebar:
         key=f"uploader_{ss.upload_key}",
     )
     clashes = [os.path.basename(up.name) for up in uploads or []
-               if os.path.exists(os.path.join(DATA_DIR, os.path.basename(up.name)))]
+               if os.path.exists(os.path.join(vault.data_dir, os.path.basename(up.name)))]
     replace_ok = True
     if clashes:
         st.warning("Already in your data folder: " + ", ".join(clashes))
         replace_ok = st.checkbox("Replace the existing file(s)")
     if uploads and st.button("Add to MindVault", type="primary", width="stretch", disabled=not replace_ok):
-        os.makedirs(DATA_DIR, exist_ok=True)
+        os.makedirs(vault.data_dir, exist_ok=True)
         for up in uploads:
             name = os.path.basename(up.name)
             if os.path.splitext(name)[1].lower() in SUPPORTED_EXTS:
-                with open(os.path.join(DATA_DIR, name), "wb") as f:
+                with open(os.path.join(vault.data_dir, name), "wb") as f:
                     f.write(up.getbuffer())
         reindex(f"Indexing {len(uploads)} file(s)...")
         ss.upload_key += 1  # clears the uploader
@@ -105,7 +105,7 @@ with st.sidebar:
         ss.history = []
         st.rerun()
 
-    st.caption(f"Embeddings on {vault.device.upper()} · Data folder: `{DATA_DIR}`")
+    st.caption(f"Embeddings on {vault.device.upper()} · Data folder: `{vault.data_dir}`")
 
 
 # === Chat ===

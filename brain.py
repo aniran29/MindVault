@@ -272,18 +272,24 @@ class Turn:
 
 
 class MindVault:
-    def __init__(self, model=None, log=print):
+    def __init__(self, model=None, log=print, *, data_dir=DATA_DIR, persist_dir=EMBEDDINGS_DIR,
+                 embed_model=None, models=None):
+        """`embed_model` and `models` can be supplied (e.g. in tests) to skip loading the
+        HuggingFace model and contacting Ollama."""
         self.log = log
-        ensure_ollama(log)
-        self.models = list_ollama_models()
+        self.data_dir = data_dir
+        if models is None:
+            ensure_ollama(log)
+            models = list_ollama_models()
+        self.models = list(models)
         self.model = model if model in self.models else pick_default_model(self.models)
         self._llms = {}
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.embed_model = HuggingFaceEmbedding(model_name=EMBED_MODEL_NAME, device=self.device)
+        self.embed_model = embed_model or HuggingFaceEmbedding(model_name=EMBED_MODEL_NAME, device=self.device)
 
-        os.makedirs(EMBEDDINGS_DIR, exist_ok=True)
-        client = chromadb.PersistentClient(path=EMBEDDINGS_DIR, settings=Settings(anonymized_telemetry=False))
+        os.makedirs(persist_dir, exist_ok=True)
+        client = chromadb.PersistentClient(path=persist_dir, settings=Settings(anonymized_telemetry=False))
         self.collection = client.get_or_create_collection(name=COLLECTION_NAME)
         self.unreadable = []  # files with no extractable text, from the last sync()
 
@@ -305,7 +311,7 @@ class MindVault:
     # --- indexing ---
     def sync(self):
         unreadable = []
-        docs = load_documents(log=self.log, unreadable=unreadable)
+        docs = load_documents(self.data_dir, log=self.log, unreadable=unreadable)
         existing = set(self.collection.get(include=[])["ids"])
         stale = [cid for cid in existing if cid not in docs]
         new_ids = [cid for cid in docs if cid not in existing]
