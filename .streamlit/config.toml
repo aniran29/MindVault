@@ -1,0 +1,11 @@
+# MindVault is a private, offline app: listen on this machine only and send no usage stats.
+[server]
+address = "localhost"
+port = 8501
+showEmailPrompt = false
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
